@@ -144,6 +144,9 @@ public class IdentityActivity extends AppCompatActivity {
             etPassword.setText(prefs.getIdentityPassword(host, port));
             cbRemember.setChecked(prefs.isIdentityRemember(host, port));
             cbAuto.setChecked(prefs.isIdentityAutoLogin(host, port));
+        } else {
+            cbRemember.setChecked(true);
+            cbAuto.setChecked(true);
         }
         loadProfile();
         updateMode();
@@ -213,16 +216,20 @@ public class IdentityActivity extends AppCompatActivity {
 
         String adminKey = register
                 ? etAdminKey.getText().toString().trim() : "";
+        boolean remember = cbRemember.isChecked();
+        boolean auto = cbAuto.isChecked() && remember;
         setLoading(true);
         toast(getString(R.string.identity_submitting));
         executor.execute(() -> runAuth(register, username, password,
-                adminKey));
+                adminKey, remember, auto));
     }
 
     private void runAuth(boolean register,
                          String username,
                          String password,
-                         String adminKey) {
+                         String adminKey,
+                         boolean remember,
+                         boolean auto) {
         ServerConnection conn = new ServerConnection(host, port,
                 new com.example.cotalkproject.net.ConnectionListener() {
                     @Override
@@ -266,6 +273,7 @@ public class IdentityActivity extends AppCompatActivity {
             if (Protocol.IDENTITY_PENDING.equals(type)) {
                 conn.close();
                 connection = null;
+                savePendingCredentials(username, password, remember, auto);
                 if (register) {
                     finishWithMessage(
                             getString(R.string.identity_register_pending));
@@ -278,7 +286,7 @@ public class IdentityActivity extends AppCompatActivity {
             if (!Protocol.IDENTITY_OK.equals(type)) {
                 throw new IllegalStateException("身份服务返回异常");
             }
-            saveAndFinish(username, password, register);
+            saveAndFinish(username, password, remember, auto);
         } catch (Exception e) {
             String message = e.getMessage() == null
                     ? "身份验证失败" : e.getMessage();
@@ -288,20 +296,38 @@ public class IdentityActivity extends AppCompatActivity {
         }
     }
 
+    private void savePendingCredentials(String username,
+                                        String password,
+                                        boolean remember,
+                                        boolean auto) {
+        Prefs prefs = CoTalkApp.getInstance().getPrefs();
+        boolean saved = false;
+        if (remember) {
+            saved = prefs.saveIdentityCredentials(host, port, username,
+                    password, true, auto);
+        } else {
+            prefs.clearIdentityCredentials(host, port);
+        }
+        if (saved && auto) {
+            prefs.setIdentityPending(host, port, true);
+        } else {
+            prefs.clearIdentityPending(host, port);
+        }
+    }
+
     private void saveAndFinish(String username, String password,
-                               boolean register) {
+                               boolean remember, boolean auto) {
         if (finished) {
             return;
         }
         Prefs prefs = CoTalkApp.getInstance().getPrefs();
-        boolean remember = cbRemember.isChecked();
-        boolean auto = cbAuto.isChecked() && remember;
         if (remember) {
             prefs.saveIdentityCredentials(host, port, username, password,
                     true, auto);
         } else {
             prefs.clearIdentityCredentials(host, port);
         }
+        prefs.clearIdentityPending(host, port);
         CoTalkApp.getInstance().getSessionManager()
                 .setEphemeralIdentity(host, port, username, password);
         ServerConnection current = connection;

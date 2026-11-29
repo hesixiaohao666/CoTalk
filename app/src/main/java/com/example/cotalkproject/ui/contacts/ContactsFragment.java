@@ -291,6 +291,18 @@ public class ContactsFragment extends Fragment implements SessionManager.Listene
                                         requireContext(), request.host,
                                         request.port, request.authKey));
                     }
+
+                    @Override
+                    public void onIdentityPending(String message) {
+                        if (!isAdded()) {
+                            return;
+                        }
+                        btnConnect.setEnabled(true);
+                        Toast.makeText(requireContext(),
+                                R.string.identity_login_pending,
+                                Toast.LENGTH_LONG).show();
+                        loadSessions();
+                    }
                 });
     }
 

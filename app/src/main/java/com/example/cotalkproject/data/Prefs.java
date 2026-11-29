@@ -28,6 +28,7 @@ public class Prefs {
     private static final String KEY_IDENTITY_PASSWORD_PREFIX = "identity_password_";
     private static final String KEY_IDENTITY_REMEMBER_PREFIX = "identity_remember_";
     private static final String KEY_IDENTITY_AUTO_PREFIX = "identity_auto_";
+    private static final String KEY_IDENTITY_PENDING_PREFIX = "identity_pending_";
     private static final String KEY_DRAFT_PREFIX = "draft_";
     private static final String KEY_VERSION_ANNOUNCEMENT =
             "version_announcement_shown";
@@ -177,6 +178,9 @@ public class Prefs {
                 .putBoolean(identityKey(KEY_IDENTITY_AUTO_PREFIX,
                         host, port), remember && autoLogin)
                 .apply();
+        if (!(remember && autoLogin)) {
+            clearIdentityPending(host, port);
+        }
         return true;
     }
 
@@ -209,12 +213,32 @@ public class Prefs {
                 KEY_IDENTITY_AUTO_PREFIX, host, port), false);
     }
 
+    public boolean isIdentityPending(String host, int port) {
+        return preferences.getBoolean(identityKey(
+                KEY_IDENTITY_PENDING_PREFIX, host, port), false);
+    }
+
+    public void setIdentityPending(String host, int port, boolean pending) {
+        preferences.edit()
+                .putBoolean(identityKey(KEY_IDENTITY_PENDING_PREFIX,
+                        host, port), pending)
+                .apply();
+    }
+
+    public void clearIdentityPending(String host, int port) {
+        preferences.edit()
+                .remove(identityKey(KEY_IDENTITY_PENDING_PREFIX,
+                        host, port))
+                .apply();
+    }
+
     public void clearIdentityCredentials(String host, int port) {
         preferences.edit()
                 .remove(identityKey(KEY_IDENTITY_USERNAME_PREFIX, host, port))
                 .remove(identityKey(KEY_IDENTITY_PASSWORD_PREFIX, host, port))
                 .remove(identityKey(KEY_IDENTITY_REMEMBER_PREFIX, host, port))
                 .remove(identityKey(KEY_IDENTITY_AUTO_PREFIX, host, port))
+                .remove(identityKey(KEY_IDENTITY_PENDING_PREFIX, host, port))
                 .apply();
     }
 

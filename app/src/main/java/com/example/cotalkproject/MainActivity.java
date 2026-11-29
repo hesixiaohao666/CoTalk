@@ -28,7 +28,6 @@ import com.example.cotalkproject.model.Profile;
 import com.example.cotalkproject.model.Session;
 import com.example.cotalkproject.net.SessionManager;
 import com.example.cotalkproject.service.CoTalkConnectionService;
-import com.example.cotalkproject.ui.chat.ChatActivity;
 import com.example.cotalkproject.ui.contacts.ContactsFragment;
 import com.example.cotalkproject.ui.home.HomeFragment;
 import com.example.cotalkproject.ui.identity.IdentityActivity;
@@ -251,13 +250,7 @@ public class MainActivity extends AppCompatActivity {
                         new SessionManager.ConnectCallback() {
                             @Override
                             public void onSuccess(Session connected) {
-                                if (isFinishing() || isDestroyed()) {
-                                    return;
-                                }
-                                startActivity(ChatActivity.createIntent(
-                                        MainActivity.this,
-                                        connected.id,
-                                        connected.displayName()));
+                                // 启动自动连接只建立连接并刷新首页，不自动进入房间。
                             }
 
                             @Override
@@ -295,6 +288,11 @@ public class MainActivity extends AppCompatActivity {
                                                 MainActivity.this,
                                                 request.host, request.port,
                                                 request.authKey));
+                            }
+
+                            @Override
+                            public void onIdentityPending(String message) {
+                                // 启动自动连接遇到待审核时保持首页，不弹身份页。
                             }
                         });
             });

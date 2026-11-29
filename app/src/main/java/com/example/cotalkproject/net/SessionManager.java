@@ -70,6 +70,13 @@ public class SessionManager {
         default void onIdentityRequired(IdentityRequest request) {
             onError("需要群聊身份验证");
         }
+
+        /**
+         * 已开启自动登录，但身份仍在等待管理员审核。
+         */
+        default void onIdentityPending(String message) {
+            onError(message);
+        }
     }
 
     public static final class IdentityCredentials {
@@ -1112,6 +1119,17 @@ public class SessionManager {
         });
     }
 
+    private void notifyIdentityPending(ConnectCallback callback,
+                                       String message) {
+        connecting = false;
+        database.runOnMain(() -> {
+            notifySessionsChanged();
+            if (callback != null) {
+                callback.onIdentityPending(message);
+            }
+        });
+    }
+
     private void startConnect(String host,
                               int port,
                               String authKey,
@@ -1188,14 +1206,22 @@ public class SessionManager {
                             String identityType = identity.optString("type", "");
                             if (Protocol.IDENTITY_OK.equals(identityType)) {
                                 verifiedIdentityUsername = identityUsername;
+                                prefs.clearIdentityPending(host, port);
                             } else if (Protocol.IDENTITY_PENDING.equals(identityType)) {
                                 conn.close();
-                                promptIdentity(callback, host, port, authKey,
-                                        helloData.optBoolean(
-                                                "joinReviewRequired", true));
+                                if (prefs.isIdentityAutoLogin(host, port)) {
+                                    prefs.setIdentityPending(host, port, true);
+                                    notifyIdentityPending(callback,
+                                            "身份正在审核中，请等待管理员通过");
+                                } else {
+                                    promptIdentity(callback, host, port, authKey,
+                                            helloData.optBoolean(
+                                                    "joinReviewRequired", true));
+                                }
                                 return;
                             } else {
                                 prefs.clearIdentityCredentials(host, port);
+                                prefs.clearIdentityPending(host, port);
                                 conn.close();
                                 promptIdentity(callback, host, port, authKey,
                                         helloData.optBoolean(
@@ -1204,6 +1230,7 @@ public class SessionManager {
                             }
                         } catch (Exception loginError) {
                             prefs.clearIdentityCredentials(host, port);
+                            prefs.clearIdentityPending(host, port);
                             conn.close();
                             promptIdentity(callback, host, port, authKey,
                                     helloData.optBoolean(
