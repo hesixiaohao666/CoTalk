@@ -178,7 +178,7 @@
     <string name="version_announcement_title">CoTalk %1$s 版本更新</string>
     <string name="about_changelog_version_format">版本：%1$s</string>
     <string name="about_changelog_date_format">更新时间：%1$s</string>
-    <string name="about_changelog_body">更新内容：\n- 修复聊天中他人回复消息的引用内容不即时显示的问题，并优化回复引用的左右对齐\n- 优化回复输入栏：引用栏高度随文字变化，最多 3 行，并新增分割线\n- 回复 AI 时自动 @AI 昵称，发送更自然\n- 房间管理改为功能聚合页，新增房间信息管理、成员管理与公告发布入口\n- 成员管理页与房间信息页使用统一的成员样式\n- 优化启动逻辑：自动连接成功后停留在首页，由你决定何时进入房间\n- 注册与登录默认记住账号密码和自动登录，待审核期间不再重复弹出登录界面\n- AI 群友支持 @昵称触发、自我记忆识别与更丰富的情绪表达，修复特殊情况下回复与上下文无关的问题\n- 服务端新增核心提示词终端管理，优化可视化设置与服务长期运行稳定性\n- 此次更新兼容 v0.4.0/v0.4.1 的 4000–4099 版本客户端与服务端</string>
+    <string name="about_changelog_body">更新内容：\n- 优化回复体验：优化引用消息和引用栏的显示逻辑\n- 优化启动逻辑：自动连接成功后停留在首页，不再自动跳转至聊天页\n- 优化身份验证：记住密码与自动登录默认勾选，支持审核通过后自动登录\n- 重构房间管理页面：优化成员管理页面的展示，新增管理员发布公告功能\n- 修复了一些已知问题，优化了客户端流畅与稳定性\n- 此次更新兼容 v0.4.0(beta)-v0.4.1(beta) 版本的客户端与服务端</string>
     <string name="about_changelog_date">2026-11-29</string>
     <string name="about_author_title">开发信息</string>
     <string name="about_author_name">作者：何似小浩</string>
