@@ -501,14 +501,30 @@ public class ChatActivity extends AppCompatActivity
     }
 
     private void showKeyboard() {
+        showKeyboard(0L);
+    }
+
+    private void showKeyboard(long delayMs) {
+        if (etMessage == null) {
+            return;
+        }
         etMessage.requestFocus();
-        etMessage.post(() -> {
+        Runnable show = () -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
             InputMethodManager manager = (InputMethodManager)
                     getSystemService(INPUT_METHOD_SERVICE);
             if (manager != null) {
-                manager.showSoftInput(etMessage, InputMethodManager.SHOW_IMPLICIT);
+                manager.showSoftInput(etMessage,
+                        InputMethodManager.SHOW_IMPLICIT);
             }
-        });
+        };
+        if (delayMs > 0L) {
+            etMessage.postDelayed(show, delayMs);
+        } else {
+            etMessage.post(show);
+        }
     }
 
     private void updateComposerState() {
@@ -1550,14 +1566,9 @@ public class ChatActivity extends AppCompatActivity
         String insertion = (needSpace ? " " : "") + mention;
         editable.insert(start, insertion);
         etMessage.setSelection(start + insertion.length());
-        etMessage.requestFocus();
-        etMessage.post(() -> {
-            InputMethodManager manager = (InputMethodManager)
-                    getSystemService(INPUT_METHOD_SERVICE);
-            if (manager != null) {
-                manager.showSoftInput(etMessage, InputMethodManager.SHOW_IMPLICIT);
-            }
-        });
+        closePanels();
+        // 底部操作菜单关闭后窗口焦点会短暂切换，延迟打开输入法更稳定。
+        showKeyboard(180L);
     }
 
     private void pokeUser(String userId, String nickname) {
