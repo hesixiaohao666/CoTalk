@@ -55,6 +55,8 @@ public class SessionDao {
         values.put("room_avatar_version", Math.max(0, roomAvatarVersion));
         values.put("admin_enabled", adminEnabled ? 1 : 0);
         values.put("push_enabled", pushEnabled ? 1 : 0);
+        // 成功 JOIN 说明该身份已重新获准进入房间，清除上一次被移出的只读状态。
+        values.put("kicked", 0);
 
         if (existing == null) {
             values.put("last_seq", lastSeq);
