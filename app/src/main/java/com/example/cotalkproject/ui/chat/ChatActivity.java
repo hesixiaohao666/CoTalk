@@ -1654,10 +1654,16 @@ public class ChatActivity extends AppCompatActivity
         if (tvComposerReply != null) {
             tvComposerReply.setText(replyLabel(message));
         }
-        String name = isAiMessage(message)
-                ? AI_USERNAME
-                : (TextUtils.isEmpty(message.senderName)
-                ? getString(R.string.member_default) : message.senderName);
+        String name;
+        if (isAiMessage(message)) {
+            String aiName = message.senderName == null
+                    ? "" : message.senderName.trim();
+            name = aiName.isEmpty() ? AI_USERNAME : aiName;
+        } else {
+            name = TextUtils.isEmpty(message.senderName)
+                    ? getString(R.string.member_default)
+                    : message.senderName;
+        }
         insertMention(name);
     }
 
@@ -2412,6 +2418,7 @@ public class ChatActivity extends AppCompatActivity
         message.seq = data.optLong("seq", 0);
         message.senderId = data.optString("senderId", "");
         message.senderName = data.optString("senderName", "");
+        message.senderUsername = data.optString("senderUsername", "");
         message.senderAvatarVersion = data.optInt("senderAvatarVersion", 0);
         message.content = data.optString("content", "");
         message.msgType = data.optString("type", "text");
@@ -2421,6 +2428,16 @@ public class ChatActivity extends AppCompatActivity
         message.fileSize = data.optLong("fileSize", 0);
         message.fileExpired = data.optBoolean("fileExpired", false);
         message.senderAdmin = data.optBoolean("senderAdmin", false);
+        JSONObject reply = data.optJSONObject("reply");
+        if (reply != null) {
+            message.replyToMsgId = reply.optString("msgId", "");
+            message.replySenderName = reply.optString("senderName", "");
+            message.replySenderUsername = reply.optString(
+                    "senderUsername", "");
+            message.replyPreview = reply.optString("preview", "");
+            message.replyType = reply.optString("type", "text");
+            message.replyRecalled = reply.optBoolean("recalled", false);
+        }
         message.timestamp = data.optLong("ts", System.currentTimeMillis());
         message.isSelf = false;
         message.status = Message.STATUS_SENT;
