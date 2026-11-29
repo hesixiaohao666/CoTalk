@@ -19,13 +19,25 @@ import java.util.List;
 
 public class MemberAdapter extends RecyclerView.Adapter<MemberAdapter.ViewHolder> {
 
+    public interface MemberActionListener {
+        boolean showAction(Member member);
+
+        void onAction(Member member);
+    }
+
     private final List<Member> members = new ArrayList<>();
     private final AvatarLoader avatarLoader;
     private long sessionId;
     private String selfUserId = "";
+    private MemberActionListener actionListener;
 
     public MemberAdapter(AvatarLoader avatarLoader) {
         this.avatarLoader = avatarLoader;
+    }
+
+    public void setMemberActionListener(MemberActionListener listener) {
+        this.actionListener = listener;
+        notifyDataSetChanged();
     }
 
     public void setSessionId(long sessionId) {
@@ -72,6 +84,17 @@ public class MemberAdapter extends RecyclerView.Adapter<MemberAdapter.ViewHolder
         holder.vStatus.setBackgroundResource(member.online
                 ? R.drawable.bg_status_online
                 : R.drawable.bg_status_offline);
+
+        boolean showAction = actionListener != null
+                && actionListener.showAction(member);
+        holder.tvAction.setVisibility(showAction ? View.VISIBLE : View.GONE);
+        if (showAction) {
+            holder.tvAction.setText(R.string.admin_moderation_manage);
+            holder.tvAction.setOnClickListener(
+                    v -> actionListener.onAction(member));
+        } else {
+            holder.tvAction.setOnClickListener(null);
+        }
     }
 
     private void bindAvatar(AvatarView avatar, Member member) {
@@ -107,6 +130,7 @@ public class MemberAdapter extends RecyclerView.Adapter<MemberAdapter.ViewHolder
         final TextView tvAdmin;
         final TextView tvMe;
         final View vStatus;
+        final TextView tvAction;
 
         ViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -117,6 +141,7 @@ public class MemberAdapter extends RecyclerView.Adapter<MemberAdapter.ViewHolder
             tvAdmin = itemView.findViewById(R.id.tv_member_admin);
             tvMe = itemView.findViewById(R.id.tv_member_me);
             vStatus = itemView.findViewById(R.id.v_member_status);
+            tvAction = itemView.findViewById(R.id.tv_member_action);
         }
     }
 }

@@ -4,15 +4,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.AppCompatButton;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.cotalkproject.CoTalkApp;
 import com.example.cotalkproject.R;
@@ -21,9 +22,9 @@ import com.example.cotalkproject.data.MemberDao;
 import com.example.cotalkproject.model.JoinRequest;
 import com.example.cotalkproject.model.Member;
 import com.example.cotalkproject.net.SessionManager;
+import com.example.cotalkproject.ui.contacts.MemberAdapter;
 import com.example.cotalkproject.ui.widget.BottomSheetMenu;
 import com.example.cotalkproject.util.UiUtil;
-import androidx.appcompat.widget.AppCompatButton;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,9 +37,10 @@ public class AdminModerationActivity extends AppCompatActivity {
     public static final String EXTRA_SESSION_ID = "session_id";
 
     private long sessionId;
-    private LinearLayout content;
     private LinearLayout pendingCard;
-    private LinearLayout membersCard;
+    private TextView tvMembersEmpty;
+    private RecyclerView rvMembers;
+    private MemberAdapter memberAdapter;
     private SessionManager sessionManager;
     private MemberDao memberDao;
     private int dp;
@@ -73,11 +75,31 @@ public class AdminModerationActivity extends AppCompatActivity {
         refresh.setVisibility(View.VISIBLE);
         refresh.setOnClickListener(v -> refresh());
 
-        content = findViewById(R.id.admin_moderation_content);
+        pendingCard = findViewById(R.id.pending_card);
+        tvMembersEmpty = findViewById(R.id.tv_admin_members_empty);
+        rvMembers = findViewById(R.id.rv_admin_members);
         dp = Math.round(getResources().getDisplayMetrics().density);
         sessionManager = CoTalkApp.getInstance().getSessionManager();
         AppDatabase database = CoTalkApp.getInstance().getDatabase();
         memberDao = new MemberDao(database);
+
+        memberAdapter = new MemberAdapter(
+                CoTalkApp.getInstance().getAvatarLoader());
+        memberAdapter.setSessionId(sessionId);
+        memberAdapter.setMemberActionListener(
+                new MemberAdapter.MemberActionListener() {
+                    @Override
+                    public boolean showAction(Member member) {
+                        return canManage(member);
+                    }
+
+                    @Override
+                    public void onAction(Member member) {
+                        showMemberActions(member);
+                    }
+                });
+        rvMembers.setLayoutManager(new LinearLayoutManager(this));
+        rvMembers.setAdapter(memberAdapter);
 
         if (!sessionManager.isActive(sessionId)
                 || !sessionManager.isSelfAdmin()) {
@@ -90,9 +112,8 @@ public class AdminModerationActivity extends AppCompatActivity {
     }
 
     private void refresh() {
-        content.removeAllViews();
-        pendingCard = addSection(R.string.admin_moderation_pending);
-        membersCard = addSection(R.string.admin_moderation_members);
+        pendingCard.removeAllViews();
+        loadMembers();
         sessionManager.requestJoinRequests(
                 new SessionManager.JoinRequestsCallback() {
                     @Override
@@ -108,7 +129,6 @@ public class AdminModerationActivity extends AppCompatActivity {
                                 addRequestRow(request);
                             }
                         }
-                        loadMembers();
                     }
 
                     @Override
@@ -119,7 +139,6 @@ public class AdminModerationActivity extends AppCompatActivity {
                         addNote(pendingCard, getString(
                                 R.string.admin_moderation_action_failed,
                                 message));
-                        loadMembers();
                     }
                 });
     }
@@ -132,23 +151,42 @@ public class AdminModerationActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                if (members.isEmpty()) {
-                    addNote(membersCard,
-                            getString(R.string.admin_moderation_no_members));
-                    return;
-                }
-                String selfId = sessionManager.getSelfUserId();
-                for (Member member : members) {
-                    addMemberRow(member, selfId);
-                }
+                memberAdapter.setSelfUserId(sessionManager.getSelfUserId());
+                memberAdapter.setMembers(members);
+                boolean empty = members.isEmpty();
+                tvMembersEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
+                rvMembers.setVisibility(empty ? View.GONE : View.VISIBLE);
             });
         });
+    }
+
+    private boolean canManage(Member member) {
+        if (member == null || member.ai || member.admin
+                || TextUtils.isEmpty(member.userId)) {
+            return false;
+        }
+        String selfId = sessionManager.getSelfUserId();
+        return TextUtils.isEmpty(selfId) || !selfId.equals(member.userId);
+    }
+
+    private void showMemberActions(Member member) {
+        List<BottomSheetMenu.Action> actions = new ArrayList<>();
+        actions.add(new BottomSheetMenu.Action(
+                getString(member.muted
+                        ? R.string.admin_moderation_unmute
+                        : R.string.admin_moderation_mute),
+                () -> toggleMute(member)));
+        actions.add(new BottomSheetMenu.Action(
+                getString(R.string.admin_moderation_kick),
+                true,
+                () -> confirmKick(member)));
+        BottomSheetMenu.showActions(this, member.nickname, actions);
     }
 
     private void addRequestRow(JoinRequest request) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp * 8, 0, dp * 8);
 
         TextView info = new TextView(this);
@@ -159,11 +197,11 @@ public class AdminModerationActivity extends AppCompatActivity {
         row.addView(info, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button approve = smallButton(getString(
+        AppCompatButton approve = smallButton(getString(
                 R.string.admin_moderation_approve), true);
         approve.setOnClickListener(v -> review(request, true));
         row.addView(approve);
-        Button reject = smallButton(getString(
+        AppCompatButton reject = smallButton(getString(
                 R.string.admin_moderation_reject), false);
         reject.setOnClickListener(v -> review(request, false));
         row.addView(reject);
@@ -187,48 +225,6 @@ public class AdminModerationActivity extends AppCompatActivity {
                                 message));
                     }
                 });
-    }
-
-    private void addMemberRow(Member member, String selfId) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp * 8, 0, dp * 8);
-
-        TextView info = new TextView(this);
-        String username = TextUtils.isEmpty(member.username)
-                ? "" : "（@" + member.username + "）";
-        String state = member.online
-                ? getString(R.string.admin_moderation_online)
-                : getString(R.string.admin_moderation_offline);
-        if (member.muted) {
-            state = state + " · " + getString(
-                    R.string.admin_moderation_muted);
-        }
-        info.setText(member.nickname + username + " · " + state);
-        info.setTextSize(15);
-        info.setTextColor(getColor(R.color.text_primary));
-        row.addView(info, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        boolean self = !TextUtils.isEmpty(selfId)
-                && selfId.equals(member.userId);
-        if (!self && !member.ai && !member.admin
-                && !TextUtils.isEmpty(member.userId)) {
-            Button mute = smallButton(getString(member.muted
-                    ? R.string.admin_moderation_unmute
-                    : R.string.admin_moderation_mute), false);
-            mute.setOnClickListener(v -> toggleMute(member));
-            row.addView(mute);
-        }
-        if (!self && !member.ai && !TextUtils.isEmpty(member.userId)) {
-            Button kick = smallButton(getString(
-                    R.string.admin_moderation_kick), false);
-            kick.setTextColor(getColor(R.color.danger));
-            kick.setOnClickListener(v -> confirmKick(member));
-            row.addView(kick);
-        }
-        membersCard.addView(row);
     }
 
     private void toggleMute(Member member) {
@@ -283,25 +279,6 @@ public class AdminModerationActivity extends AppCompatActivity {
                 });
     }
 
-    private LinearLayout addSection(int titleRes) {
-        TextView header = new TextView(this);
-        header.setText(titleRes);
-        header.setTextSize(14);
-        header.setTextColor(getColor(R.color.text_secondary));
-        header.setPadding(0, dp * 12, 0, dp * 8);
-        content.addView(header);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.bg_card);
-        card.setPadding(dp * 16, dp * 12, dp * 16, dp * 12);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        content.addView(card, params);
-        return card;
-    }
-
     private void addNote(LinearLayout card, String text) {
         TextView note = new TextView(this);
         note.setText(text);
@@ -311,7 +288,7 @@ public class AdminModerationActivity extends AppCompatActivity {
         card.addView(note);
     }
 
-    private Button smallButton(String text, boolean primary) {
+    private AppCompatButton smallButton(String text, boolean primary) {
         AppCompatButton button = new AppCompatButton(this);
         button.setText(text);
         button.setTextSize(14);

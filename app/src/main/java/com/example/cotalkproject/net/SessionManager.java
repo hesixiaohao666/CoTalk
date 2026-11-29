@@ -181,6 +181,7 @@ public class SessionManager {
     private volatile AdminAuthCallback pendingVerifyCallback;
     private volatile AdminAuthCallback pendingMuteCallback;
     private volatile AdminAuthCallback pendingMuteAllCallback;
+    private volatile AdminAuthCallback pendingAnnouncementCallback;
     private volatile AdminAuthCallback pendingExitCallback;
     private volatile String activeIdentityUsername = "";
     private volatile boolean selfMuted;
@@ -614,6 +615,80 @@ public class SessionManager {
         }
     }
 
+    public void publishAnnouncement(String title,
+                                    String content,
+                                    AdminAuthCallback callback) {
+        if (callback == null) {
+            return;
+        }
+        if (!canModerate()) {
+            postAdminError(callback, moderationError(), 0);
+            return;
+        }
+        synchronized (adminAuthLock) {
+            if (pendingAnnouncementCallback != null) {
+                postAdminError(callback, "正在发布公告，请稍候", 0);
+                return;
+            }
+            pendingAnnouncementCallback = callback;
+        }
+        try {
+            JSONObject data = new JSONObject();
+            data.put("title", title == null ? "" : title);
+            data.put("content", content == null ? "" : content);
+            JSONObject frame = Protocol.frame(
+                    Protocol.ADMIN_ANNOUNCEMENT_REQ, data);
+            frame.put("reqId", "announcement-" + System.currentTimeMillis());
+            sendFrame(frame, new SendCallback() {
+                @Override
+                public void onSuccess() {
+                }
+
+                @Override
+                public void onError(String message) {
+                    AdminAuthCallback pending;
+                    synchronized (adminAuthLock) {
+                        pending = pendingAnnouncementCallback;
+                        pendingAnnouncementCallback = null;
+                    }
+                    if (pending != null) {
+                        postAdminError(pending, message, 0);
+                    }
+                }
+            });
+        } catch (JSONException e) {
+            AdminAuthCallback pending;
+            synchronized (adminAuthLock) {
+                pending = pendingAnnouncementCallback;
+                pendingAnnouncementCallback = null;
+            }
+            if (pending != null) {
+                postAdminError(pending, "发布公告失败", 0);
+            }
+        }
+    }
+
+    private void handleAdminAnnouncementResponse(JSONObject frame) {
+        JSONObject data = frame.optJSONObject("data");
+        boolean success = data != null && data.optBoolean("success", false);
+        AdminAuthCallback callback;
+        synchronized (adminAuthLock) {
+            callback = pendingAnnouncementCallback;
+            pendingAnnouncementCallback = null;
+        }
+        if (callback == null) {
+            return;
+        }
+        if (success) {
+            mainHandler.post(callback::onSuccess);
+        } else {
+            String message = data == null
+                    ? "发布公告失败" : data.optString("message", "发布公告失败");
+            int code = data == null ? 0 : data.optInt("code", 0);
+            postAdminError(callback, message, code);
+        }
+    }
+
     private void handleAdminMuteResponse(JSONObject frame) {
         JSONObject data = frame.optJSONObject("data");
         boolean success = data != null && data.optBoolean("success", false);
@@ -900,12 +975,18 @@ public class SessionManager {
 
     private void failPendingOperations(String message) {
         RoomUpdateCallback roomCallback;
+        AdminAuthCallback announcementCallback;
         synchronized (adminAuthLock) {
             roomCallback = pendingRoomUpdateCallback;
             pendingRoomUpdateCallback = null;
+            announcementCallback = pendingAnnouncementCallback;
+            pendingAnnouncementCallback = null;
         }
         if (roomCallback != null) {
             postRoomError(roomCallback, message, 0);
+        }
+        if (announcementCallback != null) {
+            postAdminError(announcementCallback, message, 0);
         }
     }
 
@@ -959,6 +1040,15 @@ public class SessionManager {
         int code = data == null ? 0 : data.optInt("code", 0);
         if (roomCallback != null) {
             postRoomError(roomCallback, message, code);
+            return;
+        }
+        AdminAuthCallback announcementCallback;
+        synchronized (adminAuthLock) {
+            announcementCallback = pendingAnnouncementCallback;
+            pendingAnnouncementCallback = null;
+        }
+        if (announcementCallback != null) {
+            postAdminError(announcementCallback, message, code);
             return;
         }
         JoinRequestsCallback joinRequests;
@@ -1700,6 +1790,11 @@ public class SessionManager {
 
         if (Protocol.ROOM_MUTE_ALL_RES.equals(type)) {
             handleRoomMuteAllResponse(frame);
+            return;
+        }
+
+        if (Protocol.ADMIN_ANNOUNCEMENT_RES.equals(type)) {
+            handleAdminAnnouncementResponse(frame);
             return;
         }
 

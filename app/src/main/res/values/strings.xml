@@ -77,6 +77,25 @@
     <string name="room_admin_avatar_selected">已选择新的房间头像</string>
     <string name="room_admin_avatar_failed">房间头像处理失败</string>
     <string name="room_admin_entry">房间管理</string>
+    <string name="room_info_edit_title">房间信息管理</string>
+    <string name="room_admin_section_functions">房间功能</string>
+    <string name="room_admin_section_moderation">发言管理</string>
+    <string name="room_admin_room_info_management">房间信息管理</string>
+    <string name="room_admin_publish_announcement">发布公告</string>
+    <string name="room_admin_entry_arrow">进入</string>
+    <string name="admin_moderation_manage">管理</string>
+
+    <string name="announcement_compose_hint">公告发布后会立即推送给在线成员；未在线成员下次进入房间时收到。</string>
+    <string name="announcement_title_label">公告标题</string>
+    <string name="announcement_title_hint">1–64 个字符</string>
+    <string name="announcement_content_label">公告正文</string>
+    <string name="announcement_content_hint">1–2000 个字符</string>
+    <string name="announcement_publish">发布公告</string>
+    <string name="announcement_publishing">发布中…</string>
+    <string name="announcement_published">公告已发布</string>
+    <string name="announcement_publish_failed">发布失败：%1$s</string>
+    <string name="announcement_title_invalid">公告标题需为 1–64 个字符</string>
+    <string name="announcement_content_invalid">公告正文需为 1–2000 个字符</string>
     <string name="background_resident">后台常驻</string>
     <string name="background_resident_battery_hint">为保障与服务器连接的稳定性，建议为 CoTalk 开启后台高耗电权限</string>
     <string name="go_to_settings">去设置</string>

@@ -87,4 +87,20 @@
         android:layout_marginStart="8dp"
         android:background="@drawable/bg_status_offline" />
 
+    <TextView
+        android:id="@+id/tv_member_action"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_marginStart="6dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:text="@string/admin_moderation_manage"
+        android:textColor="@color/blue_dark"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
 </LinearLayout>
