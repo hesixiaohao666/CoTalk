@@ -175,9 +175,7 @@ public class SessionManager {
     private volatile boolean pushEnabled = true;
     private volatile boolean selfAdmin;
     private volatile boolean identityMode;
-    private volatile boolean syncRunning;
-    private volatile long syncSessionId = -1;
-    private volatile long syncAfterSeq;
+    private volatile SyncCursor syncCursor;
     private volatile long announcementLastId;
     private volatile long pendingAnnouncementId = -1;
     private volatile Announcement pendingAnnouncement;
@@ -1175,6 +1173,7 @@ public class SessionManager {
                         }
                     });
 
+            boolean awaitingIdentity = false;
             try {
                 String avatarData = user.avatarPath == null
                         ? ""
@@ -1201,10 +1200,16 @@ public class SessionManager {
                             && !identityPassword.isEmpty()) {
                         JSONObject identity;
                         try {
+                            awaitingIdentity = true;
                             identity = conn.identityLogin(
                                     identityUsername, identityPassword);
+                            if (generation != connectGeneration.get()) {
+                                conn.close();
+                                return;
+                            }
                             String identityType = identity.optString("type", "");
                             if (Protocol.IDENTITY_OK.equals(identityType)) {
+                                awaitingIdentity = false;
                                 verifiedIdentityUsername = identityUsername;
                                 prefs.clearIdentityPending(host, port);
                             } else if (Protocol.IDENTITY_PENDING.equals(identityType)) {
@@ -1220,22 +1225,25 @@ public class SessionManager {
                                 }
                                 return;
                             } else {
-                                prefs.clearIdentityCredentials(host, port);
-                                prefs.clearIdentityPending(host, port);
+                                throw new java.io.IOException("身份服务返回异常，请稍后重试");
+                            }
+                        } catch (ServerConnection.IdentityDeniedException denied) {
+                            if (generation != connectGeneration.get()) {
                                 conn.close();
-                                promptIdentity(callback, host, port, authKey,
-                                        helloData.optBoolean(
-                                                "joinReviewRequired", true));
                                 return;
                             }
-                        } catch (Exception loginError) {
                             prefs.clearIdentityCredentials(host, port);
                             prefs.clearIdentityPending(host, port);
+                            if (reconnect && callback == null) {
+                                throw denied;
+                            }
                             conn.close();
                             promptIdentity(callback, host, port, authKey,
                                     helloData.optBoolean(
                                             "joinReviewRequired", true));
                             return;
+                        } catch (org.json.JSONException malformed) {
+                            throw new java.io.IOException("无法读取身份验证结果，请稍后重试");
                         }
                     } else {
                         conn.close();
@@ -1394,7 +1402,8 @@ public class SessionManager {
                         : e.getMessage();
                 boolean authKeyError = e instanceof AuthKeyException;
                 boolean versionError = e instanceof VersionMismatchException;
-                boolean fatal = authKeyError || versionError;
+                // 自动登录失败时提示用户，避免反复尝试触发服务端限流。
+                boolean fatal = authKeyError || versionError || awaitingIdentity;
                 if (reconnect && shouldReconnect && !fatal) {
                     scheduleReconnect();
                     database.runOnMain(this::notifySessionsChanged);
@@ -1433,9 +1442,7 @@ public class SessionManager {
         selfUserId = "";
         selfAdmin = false;
         identityMode = false;
-        syncRunning = false;
-        syncSessionId = -1;
-        syncAfterSeq = 0L;
+        syncCursor = null;
         announcementLastId = 0L;
         pendingAnnouncementId = -1;
         pendingAnnouncement = null;
@@ -1489,9 +1496,7 @@ public class SessionManager {
         selfAvatarVersion = 0;
         selfAdmin = false;
         identityMode = false;
-        syncRunning = false;
-        syncSessionId = -1;
-        syncAfterSeq = 0L;
+        syncCursor = null;
         announcementLastId = 0L;
         pendingAnnouncementId = -1;
         pendingAnnouncement = null;
@@ -1568,45 +1573,46 @@ public class SessionManager {
      * JOIN 后从 seq 0 开始分页同步 7 天消息，用于补齐全量与撤回覆盖。
      */
     private void startSync(ServerConnection conn, long sessionId) {
-        syncRunning = true;
-        syncSessionId = sessionId;
-        syncAfterSeq = 0L;
-        sendSyncRequest(conn);
+        SyncCursor cursor = new SyncCursor(sessionId);
+        syncCursor = cursor;
+        sendSyncRequest(conn, cursor);
     }
 
-    private void sendSyncRequest(ServerConnection conn) {
-        if (!syncRunning || conn == null || conn != connection) {
+    private boolean isCurrentSync(ServerConnection source, SyncCursor cursor) {
+        return cursor != null && cursor == syncCursor && source == connection
+                && cursor.sessionId == activeSessionId && cursor.isRunning();
+    }
+
+    private void sendSyncRequest(ServerConnection conn, SyncCursor cursor) {
+        if (!isCurrentSync(conn, cursor)) {
             return;
         }
         try {
             JSONObject data = new JSONObject();
-            data.put("afterSeq", syncAfterSeq);
+            long afterSeq = cursor.afterSeq();
+            data.put("afterSeq", afterSeq);
             data.put("limit", SYNC_PAGE_SIZE);
             JSONObject frame = Protocol.frame(Protocol.SYNC_REQ, data);
-            frame.put("reqId", "sync-" + syncAfterSeq);
+            frame.put("reqId", "sync-" + afterSeq);
             conn.send(frame);
         } catch (Exception e) {
-            syncRunning = false;
+            cursor.stop();
         }
     }
 
     private void handleSyncFrame(ServerConnection source, JSONObject frame) {
-        if (!syncRunning || source != connection) {
+        SyncCursor cursor = syncCursor;
+        if (!isCurrentSync(source, cursor)) {
             return;
         }
         JSONObject data = frame.optJSONObject("data");
-        if (data == null) {
-            syncRunning = false;
-            return;
-        }
-        long sessionId = syncSessionId;
-        if (sessionId <= 0) {
-            syncRunning = false;
+        long sessionId = cursor.sessionId;
+        if (data == null || sessionId <= 0) {
+            cursor.stop();
             return;
         }
         boolean hasMore = data.optBoolean("hasMore", false);
-        long lastSeq = Math.max(syncAfterSeq,
-                data.optLong("lastSeq", syncAfterSeq));
+        long lastSeq = data.optLong("lastSeq", cursor.afterSeq());
         JSONArray array = data.optJSONArray("messages");
         long clearSeq = prefs.getHistoryClearSeq(sessionId);
         List<Message> messages = new ArrayList<>();
@@ -1628,8 +1634,7 @@ public class SessionManager {
             }
         }
         database.execute(() -> {
-            if (!syncRunning || syncSessionId != sessionId
-                    || source != connection) {
+            if (!isCurrentSync(source, cursor)) {
                 return;
             }
             // 读取与落库之间可能发生“清除聊天记录”，落库前再确认一次标记。
@@ -1640,14 +1645,18 @@ public class SessionManager {
                 }
                 messageDao.upsertSynced(message);
             }
-            long next = Math.max(syncAfterSeq, lastSeq);
-            if (hasMore && next > syncAfterSeq) {
-                syncAfterSeq = next;
-                sendSyncRequest(source);
+            if (!isCurrentSync(source, cursor)) {
                 return;
             }
-            syncRunning = false;
+            if (cursor.advance(hasMore, lastSeq)) {
+                sendSyncRequest(source, cursor);
+                return;
+            }
             database.runOnMain(() -> {
+                if (cursor != syncCursor || source != connection
+                        || sessionId != activeSessionId) {
+                    return;
+                }
                 JSONObject done = new JSONObject();
                 try {
                     done.put("type", Protocol.SYNC_RES);
@@ -1755,9 +1764,7 @@ public class SessionManager {
         selfUserId = "";
         selfAdmin = false;
         identityMode = false;
-        syncRunning = false;
-        syncSessionId = -1;
-        syncAfterSeq = 0L;
+        syncCursor = null;
         announcementLastId = 0L;
         pendingAnnouncementId = -1;
         pendingAnnouncement = null;
@@ -2117,9 +2124,7 @@ public class SessionManager {
         selfUserId = "";
         selfAdmin = false;
         identityMode = false;
-        syncRunning = false;
-        syncSessionId = -1;
-        syncAfterSeq = 0L;
+        syncCursor = null;
         announcementLastId = 0L;
         pendingAnnouncementId = -1;
         pendingAnnouncement = null;
@@ -2128,6 +2133,10 @@ public class SessionManager {
         failPendingOperations("连接已断开");
         updatePersistentRoom("");
 
+        if (source.hasVersionMismatch()) {
+            shouldReconnect = false;
+            cancelReconnect();
+        }
         boolean canReconnect = shouldReconnect
                 && prefs.isAutoReconnect()
                 && sessionId > 0;

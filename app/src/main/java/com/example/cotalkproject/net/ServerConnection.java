@@ -4,10 +4,8 @@ import android.util.Base64;
 
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -33,12 +31,18 @@ public class ServerConnection {
     private final ConnectionListener listener;
 
     private Socket socket;
-    private BufferedReader reader;
+    private FrameReader reader;
     private BufferedWriter writer;
+    private final Object heartbeatLock = new Object();
     private ScheduledExecutorService heartbeat;
 
     private volatile boolean connected;
     private volatile boolean manuallyClosed;
+    private volatile boolean versionMismatch;
+
+    boolean hasVersionMismatch() {
+        return versionMismatch;
+    }
     private volatile long lastPongAt;
     private volatile long lastPingAt;
     private volatile int missedPongs;
@@ -61,8 +65,7 @@ public class ServerConnection {
         socket.setKeepAlive(true);
         socket.setSoTimeout(10000);
 
-        reader = new BufferedReader(new InputStreamReader(
-                socket.getInputStream(), StandardCharsets.UTF_8));
+        reader = new FrameReader(socket.getInputStream());
         writer = new BufferedWriter(new OutputStreamWriter(
                 socket.getOutputStream(), StandardCharsets.UTF_8));
 
@@ -96,11 +99,7 @@ public class ServerConnection {
         joinFrame.put("reqId", "join-" + System.currentTimeMillis());
         send(joinFrame);
 
-        String line = reader.readLine();
-        if (line == null) {
-            throw new IOException("服务器关闭了连接");
-        }
-        JSONObject response = new JSONObject(line);
+        JSONObject response = reader.required();
         String type = response.optString("type", "");
         if (Protocol.ERROR.equals(type)) {
             throwServerError(response, "加入失败");
@@ -166,7 +165,7 @@ public class ServerConnection {
     }
 
     private JSONObject readFrameChecked() throws Exception {
-        JSONObject frame = readFrame();
+        JSONObject frame = reader.required();
         if (Protocol.ERROR.equals(frame.optString("type", ""))) {
             throwServerError(frame, "身份验证失败");
         }
@@ -199,13 +198,14 @@ public class ServerConnection {
         hello.put("reqId", reqId);
         send(hello);
 
-        JSONObject challenge = readFrame();
+        JSONObject challenge = reader.required();
         throwIfError(challenge);
         if (!Protocol.AUTH_CHALLENGE.equals(challenge.optString("type", ""))) {
             throw new IOException("服务器未返回密钥挑战");
         }
 
         JSONObject challengeData = challenge.optJSONObject("data");
+        checkHandshakeVersion(challengeData);
         String nonceBase64 = challengeData == null
                 ? ""
                 : challengeData.optString("nonce", "");
@@ -226,20 +226,30 @@ public class ServerConnection {
         auth.put("reqId", reqId);
         send(auth);
 
-        JSONObject ok = readFrame();
+        JSONObject ok = reader.required();
         throwIfError(ok);
         if (!Protocol.HELLO_OK.equals(ok.optString("type", ""))) {
             throw new IOException("服务器未确认密钥验证");
         }
+        checkHandshakeVersion(ok.optJSONObject("data"));
         return ok;
     }
 
-    private JSONObject readFrame() throws Exception {
-        String line = reader.readLine();
-        if (line == null) {
-            throw new IOException("服务器关闭了连接");
+    private static void checkHandshakeVersion(JSONObject data) throws VersionMismatchException {
+        if (data == null || !data.has("serverVersionCode")) {
+            return;
         }
-        return new JSONObject(line);
+        String value = data.optString("serverVersionCode", "");
+        double version;
+        try {
+            version = Double.parseDouble(value);
+        } catch (NumberFormatException ignored) {
+            return; // 无明确版本时仍由 JOIN 复核。
+        }
+        if (version < Protocol.MIN_SERVER_VERSION_CODE
+                || version > Protocol.MAX_SERVER_VERSION_CODE) {
+            throw new VersionMismatchException("服务端版本不兼容，请检查客户端和服务端版本");
+        }
     }
 
     private void throwIfError(JSONObject frame) throws IOException {
@@ -249,12 +259,24 @@ public class ServerConnection {
         throwServerError(frame, "服务器拒绝连接");
     }
 
+    static final class IdentityDeniedException extends IOException {
+        IdentityDeniedException(String message) {
+            super(message);
+        }
+    }
+
     private void throwServerError(JSONObject frame, String fallback) throws IOException {
         JSONObject data = frame.optJSONObject("data");
         String message = data == null
                 ? fallback
                 : data.optString("message", fallback);
         int code = data == null ? 0 : data.optInt("code", 0);
+        // 旧服务端限流、内部错误也使用 2031，不能仅凭错误码删除凭据。
+        if (data != null && String.valueOf(Protocol.ERR_IDENTITY_FAILED)
+                .equals(data.optString("code", ""))
+                && ("用户名或密码错误".equals(message) || "账号状态不可用".equals(message))) {
+            throw new IdentityDeniedException(message);
+        }
         if (code == Protocol.ERR_AUTH_FAILED) {
             throw new AuthKeyException(message);
         }
@@ -284,28 +306,32 @@ public class ServerConnection {
         missedPongs = 0;
 
         Thread readThread = new Thread(this::readLoop, "cotalk-client-reader");
+        synchronized (heartbeatLock) {
+            if (manuallyClosed) {
+                return;
+            }
+            startHeartbeat();
+        }
         readThread.start();
-        startHeartbeat();
     }
 
     private void readLoop() {
         String reason = "连接已断开";
         try {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.trim().isEmpty()) {
-                    continue;
+            JSONObject frame;
+            while ((frame = reader.nextPush()) != null) {
+                if (Protocol.PONG.equals(frame.optString("type", ""))) {
+                    lastPongAt = System.currentTimeMillis();
                 }
                 try {
-                    JSONObject frame = new JSONObject(line);
-                    if (Protocol.PONG.equals(frame.optString("type", ""))) {
-                        lastPongAt = System.currentTimeMillis();
-                    }
                     listener.onFrame(this, frame);
-                } catch (Exception ignored) {
-                    // 跳过坏帧
+                } catch (RuntimeException ignored) {
+                    // 单次业务回调失败不影响后续帧，不记录消息内容。
                 }
             }
+        } catch (VersionMismatchException e) {
+            versionMismatch = true;
+            reason = e.getMessage();
         } catch (Exception e) {
             if (e.getMessage() != null && !e.getMessage().isEmpty()) {
                 reason = e.getMessage();
@@ -382,9 +408,11 @@ public class ServerConnection {
     }
 
     private void stopHeartbeat() {
-        if (heartbeat != null) {
-            heartbeat.shutdownNow();
-            heartbeat = null;
+        synchronized (heartbeatLock) {
+            if (heartbeat != null) {
+                heartbeat.shutdownNow();
+                heartbeat = null;
+            }
         }
     }
 
