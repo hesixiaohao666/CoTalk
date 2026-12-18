@@ -178,7 +178,7 @@
     <string name="version_announcement_title">CoTalk %1$s 版本更新</string>
     <string name="about_changelog_version_format">版本：%1$s</string>
     <string name="about_changelog_date_format">更新时间：%1$s</string>
-    <string name="about_changelog_body">本次更新继续支持连接 v0.4.x 版本的服务端。你可以先更新客户端，稍后再更新服务端。\n\n升级时无需清除聊天记录或重新添加服务器。</string>
+    <string name="about_changelog_body">更新内容：\n- 修复了一些已知问题，优化了客户端流畅与稳定性\n- 此次更新兼容 v0.4.0(beta)-v0.4.4(beta) 版本的服务端</string>
     <string name="about_changelog_date">2026-12-18</string>
     <string name="about_author_title">开发信息</string>
     <string name="about_author_name">作者：何似小浩</string>
