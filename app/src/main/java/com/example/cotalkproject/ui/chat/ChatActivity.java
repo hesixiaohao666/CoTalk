@@ -71,7 +71,6 @@ import com.example.cotalkproject.util.MediaSaver;
 import com.example.cotalkproject.util.NotificationHelper;
 import com.example.cotalkproject.util.UiUtil;
 import com.example.cotalkproject.util.VoicePlayer;
-import com.example.cotalkproject.util.VoiceRecorder;
 import com.google.android.material.imageview.ShapeableImageView;
 
 import org.json.JSONArray;
@@ -153,13 +152,9 @@ public class ChatActivity extends AppCompatActivity
     private File pendingCameraFile;
     private Uri pendingCameraUri;
 
-    private final VoiceRecorder voiceRecorder = new VoiceRecorder();
+    private final VoiceRecordingController recording =
+            new VoiceRecordingController(handler, new RecordingUi());
     private final VoicePlayer voicePlayer = new VoicePlayer();
-    private boolean voiceRecording;
-    private boolean voiceFinishing;
-    private boolean voiceCancel;
-    private float voiceDownRawY;
-    private Runnable voiceTimerRunnable;
     private Message pendingVoicePlayback;
     private Message pendingEmojiSave;
     private boolean kicked;
@@ -575,22 +570,17 @@ public class ChatActivity extends AppCompatActivity
                             Manifest.permission.RECORD_AUDIO);
                     return true;
                 }
-                startVoiceRecording(event.getRawY());
+                recording.start(this, event.getRawY(),
+                        getResources().getDisplayMetrics().density);
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (voiceRecording) {
-                    updateVoiceCancel(event.getRawY());
-                }
+                recording.move(event.getRawY());
                 return true;
             case MotionEvent.ACTION_UP:
-                if (voiceRecording) {
-                    finishVoiceRecording(voiceCancel);
-                }
+                recording.release();
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                if (voiceRecording) {
-                    finishVoiceRecording(true);
-                }
+                recording.cancel(true);
                 return true;
             default:
                 return false;
@@ -603,39 +593,47 @@ public class ChatActivity extends AppCompatActivity
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startVoiceRecording(float rawY) {
-        if (voiceRecording) {
-            return;
+    private final class RecordingUi implements VoiceRecordingController.Listener {
+        @Override
+        public void onStarted() {
+            voiceRecordOverlay.setVisibility(View.VISIBLE);
+            onElapsed(0L);
+            updateVoiceCancelUi(false);
         }
-        File file;
-        try {
-            file = VoiceRecorder.createOutputFile(this);
-        } catch (IOException e) {
-            Toast.makeText(this, R.string.chat_voice_start_failed,
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (!voiceRecorder.start(file)) {
-            Toast.makeText(this, R.string.chat_voice_start_failed,
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        voiceRecording = true;
-        voiceFinishing = false;
-        voiceCancel = false;
-        voiceDownRawY = rawY;
-        voiceRecordOverlay.setVisibility(View.VISIBLE);
-        tvVoiceTimer.setText(formatVoiceDuration(0));
-        updateVoiceCancelUi(false);
-        startVoiceTimer();
-    }
 
-    private void updateVoiceCancel(float rawY) {
-        float threshold = 80 * getResources().getDisplayMetrics().density;
-        boolean cancel = voiceDownRawY - rawY > threshold;
-        if (cancel != voiceCancel) {
-            voiceCancel = cancel;
+        @Override
+        public void onElapsed(long elapsedMs) {
+            tvVoiceTimer.setText(formatVoiceDuration(elapsedMs));
+        }
+
+        @Override
+        public void onCancelChanged(boolean cancel) {
             updateVoiceCancelUi(cancel);
+        }
+
+        @Override
+        public void onStopped() {
+            voiceRecordOverlay.setVisibility(View.GONE);
+            btnHoldVoice.setText(R.string.chat_hold_to_talk);
+        }
+
+        @Override
+        public void onReady(File file, long durationMs) {
+            sendMediaFile(file, "voice", "audio/mp4",
+                    String.valueOf(durationMs), file.getName());
+        }
+
+        @Override
+        public void onNotice(VoiceRecordingController.Notice notice) {
+            int text;
+            switch (notice) {
+                case START_FAILED: text = R.string.chat_voice_start_failed; break;
+                case CANCELLED: text = R.string.chat_voice_cancelled; break;
+                case TOO_SHORT: text = R.string.chat_voice_too_short; break;
+                case LIMIT: text = R.string.chat_voice_max_reached; break;
+                default: return;
+            }
+            Toast.makeText(ChatActivity.this, text, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -650,92 +648,11 @@ public class ChatActivity extends AppCompatActivity
                 : R.string.chat_voice_release_send);
     }
 
-    private void startVoiceTimer() {
-        stopVoiceTimer();
-        voiceTimerRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (!voiceRecording) {
-                    return;
-                }
-                long elapsed = voiceRecorder.elapsedMs();
-                tvVoiceTimer.setText(formatVoiceDuration(elapsed));
-                if (elapsed >= VoiceRecorder.MAX_DURATION_MS) {
-                    finishVoiceRecording(false);
-                    Toast.makeText(ChatActivity.this,
-                            R.string.chat_voice_max_reached,
-                            Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                handler.postDelayed(this, 100L);
-            }
-        };
-        handler.post(voiceTimerRunnable);
-    }
-
-    private void stopVoiceTimer() {
-        if (voiceTimerRunnable != null) {
-            handler.removeCallbacks(voiceTimerRunnable);
-            voiceTimerRunnable = null;
-        }
-    }
-
     private static String formatVoiceDuration(long ms) {
         long seconds = Math.max(0L, ms) / 1000L;
         long minutes = Math.min(99L, seconds / 60L);
         return String.format(Locale.ROOT, "%02d:%02d",
                 minutes, seconds % 60L);
-    }
-
-    private void finishVoiceRecording(boolean cancel) {
-        if (!voiceRecording || voiceFinishing) {
-            return;
-        }
-        voiceFinishing = true;
-        voiceRecording = false;
-        voiceCancel = false;
-        stopVoiceTimer();
-        voiceRecordOverlay.setVisibility(View.GONE);
-        btnHoldVoice.setText(R.string.chat_hold_to_talk);
-
-        if (cancel) {
-            voiceRecorder.cancel();
-            Toast.makeText(this, R.string.chat_voice_cancelled,
-                    Toast.LENGTH_SHORT).show();
-            voiceFinishing = false;
-            return;
-        }
-
-        long duration = voiceRecorder.stop();
-        if (duration <= 0) {
-            Toast.makeText(this, R.string.chat_voice_too_short,
-                    Toast.LENGTH_SHORT).show();
-            voiceFinishing = false;
-            return;
-        }
-        File file = voiceRecorder.getOutput();
-        if (file == null || !file.isFile()) {
-            Toast.makeText(this, R.string.chat_voice_too_short,
-                    Toast.LENGTH_SHORT).show();
-            voiceFinishing = false;
-            return;
-        }
-        sendMediaFile(file, "voice", "audio/mp4",
-                String.valueOf(duration), file.getName());
-        voiceFinishing = false;
-    }
-
-    private void cancelVoiceRecording() {
-        if (!voiceRecording) {
-            return;
-        }
-        voiceRecording = false;
-        voiceFinishing = false;
-        voiceCancel = false;
-        stopVoiceTimer();
-        voiceRecordOverlay.setVisibility(View.GONE);
-        btnHoldVoice.setText(R.string.chat_hold_to_talk);
-        voiceRecorder.cancel();
     }
 
     private void playVoice(Message message) {
@@ -1060,7 +977,7 @@ public class ChatActivity extends AppCompatActivity
             sessionManager.removeAnnouncementListener(this);
         }
         dismissAnnouncementDialog();
-        cancelVoiceRecording();
+        recording.cancel(false);
         stopVoicePlayback();
         gifPlayback.stop();
         if (adapter != null) {
@@ -1101,9 +1018,7 @@ public class ChatActivity extends AppCompatActivity
         }
         pendingTimeouts.clear();
         voicePlayer.stop();
-        if (voiceRecording) {
-            voiceRecorder.cancel();
-        }
+        recording.cancel(false);
         super.onDestroy();
     }
 
@@ -2735,7 +2650,7 @@ public class ChatActivity extends AppCompatActivity
 
     @Override
     public void onChatDisconnected(String reason) {
-        cancelVoiceRecording();
+        recording.cancel(false);
         stopVoicePlayback();
         pendingEmojiSave = null;
         pendingImageSaveMessage = null;
