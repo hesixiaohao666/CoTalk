@@ -33,6 +33,15 @@ secrets.properties
 *.db-*
 *.sqlite
 *.sqlite3
+*.sqlite-*
+*.sqlite3-*
+config.properties
+api-key.txt
+logs/
+out/
+*.class
+*.jar
+!/gradle/wrapper/gradle-wrapper.jar
 
 # OS files
 Thumbs.db
