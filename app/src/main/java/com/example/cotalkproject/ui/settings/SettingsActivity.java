@@ -232,6 +232,11 @@ public class SettingsActivity extends AppCompatActivity
 
         findViewById(R.id.btn_clear_history).setOnClickListener(v -> confirmClearHistory());
         findViewById(R.id.btn_remove_all_servers).setOnClickListener(v -> confirmRemoveAllServers());
+
+        View.OnClickListener showDataNotice = v ->
+                Toast.makeText(this, R.string.settings_data_unavailable, Toast.LENGTH_SHORT).show();
+        findViewById(R.id.btn_import_data).setOnClickListener(showDataNotice);
+        findViewById(R.id.btn_export_data).setOnClickListener(showDataNotice);
     }
 
     @Override

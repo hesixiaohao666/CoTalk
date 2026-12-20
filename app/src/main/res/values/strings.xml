@@ -53,6 +53,10 @@
     <string name="settings_general">通用</string>
     <string name="settings_display">显示</string>
     <string name="settings_chat">聊天</string>
+    <string name="settings_experimental">实验性功能</string>
+    <string name="settings_import_data">导入数据</string>
+    <string name="settings_export_data">导出数据</string>
+    <string name="settings_data_unavailable">暂未实装 敬请期待</string>
     <string name="settings_account">账号</string>
     <string name="auto_reconnect">自动重连</string>
     <string name="auto_connect_after_login">登录后自动连接</string>
