@@ -34,6 +34,7 @@ import com.example.cotalkproject.ui.widget.BottomSheetMenu;
 import java.util.List;
 
 public class ContactsFragment extends Fragment implements SessionManager.Listener {
+    private static final String KEY_SELECTED_SESSION = "selected_session";
 
     private EditText etHost;
     private EditText etPort;
@@ -65,6 +66,9 @@ public class ContactsFragment extends Fragment implements SessionManager.Listene
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        if (savedInstanceState != null) {
+            selectedSessionId = savedInstanceState.getLong(KEY_SELECTED_SESSION, -1);
+        }
 
         etHost = view.findViewById(R.id.et_host);
         etPort = view.findViewById(R.id.et_port);
@@ -168,6 +172,12 @@ public class ContactsFragment extends Fragment implements SessionManager.Listene
             }
             confirmAndConnect(host, port, authKey);
         });
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putLong(KEY_SELECTED_SESSION, selectedSessionId);
     }
 
     @Override

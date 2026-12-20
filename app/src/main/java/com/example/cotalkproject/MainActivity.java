@@ -45,6 +45,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAG_CONTACTS = "contacts";
     private static final String TAG_PROFILE = "profile";
     private static final String KEY_AUTO_CONNECT_ATTEMPTED = "auto_connect_attempted";
+    private static final String KEY_SELECTED_TAB = "selected_tab";
 
     private Fragment homeFragment;
     private Fragment contactsFragment;
@@ -54,6 +55,11 @@ public class MainActivity extends AppCompatActivity {
     private Prefs prefs;
     private SessionManager sessionManager;
     private boolean autoConnectStarted;
+    private int selectedTab;
+    private boolean fragmentsResumed;
+    private boolean profileChecked;
+    private boolean hasProfile;
+    private boolean mainStarted;
     private ActivityResultLauncher<String> notificationPermissionLauncher;
     private ActivityResultLauncher<Intent> identityLauncher;
     private String pendingIdentityHost;
@@ -96,7 +102,23 @@ public class MainActivity extends AppCompatActivity {
         CoTalkApp app = CoTalkApp.getInstance();
         prefs = app.getPrefs();
         sessionManager = app.getSessionManager();
+        // FragmentManager 在 onStart 恢复视图，容器不能等后台资料查询完成才创建。
+        EdgeToEdge.enable(this);
+        setContentView(R.layout.activity_main);
+        findViewById(R.id.main).setVisibility(View.INVISIBLE);
+        UiUtil.applyLightSystemBars(this);
+        UiUtil.applyEdgeToEdgeInsets(
+                findViewById(R.id.main),
+                findViewById(R.id.title_bar)
+        );
+        titleView = findViewById(R.id.tv_title);
+        selectedTab = savedInstanceState == null ? R.id.navigation_home
+                : savedInstanceState.getInt(KEY_SELECTED_TAB, View.NO_ID);
+        autoConnectStarted = savedInstanceState != null
+                && savedInstanceState.getBoolean(KEY_AUTO_CONNECT_ATTEMPTED, false);
+
         AppDatabase database = app.getDatabase();
+        sessionDao = new SessionDao(database);
         database.execute(() -> {
             ProfileDao profileDao = new ProfileDao(database);
             profileDao.ensureMigrated();
@@ -105,45 +127,54 @@ public class MainActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                if (profile == null) {
-                    startActivity(new Intent(this,
-                            ProfileSetupActivity.class));
-                    finish();
-                    return;
-                }
-                startMain(savedInstanceState);
+                profileChecked = true;
+                hasProfile = profile != null;
+                startMainIfReady();
             });
         });
     }
 
-    private void startMain(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
-        setContentView(R.layout.activity_main);
+    @Override
+    protected void onResumeFragments() {
+        super.onResumeFragments();
+        fragmentsResumed = true;
+        startMainIfReady();
+    }
 
-        UiUtil.applyLightSystemBars(this);
-        UiUtil.applyEdgeToEdgeInsets(
-                findViewById(R.id.main),
-                findViewById(R.id.title_bar)
-        );
+    @Override
+    protected void onPause() {
+        fragmentsResumed = false;
+        super.onPause();
+    }
 
-        titleView = findViewById(R.id.tv_title);
+    private void startMainIfReady() {
+        if (!profileChecked || !fragmentsResumed || mainStarted
+                || isFinishing() || isDestroyed() || getSupportFragmentManager().isStateSaved()) {
+            return;
+        }
+        mainStarted = true;
+        if (!hasProfile) {
+            startActivity(new Intent(this, ProfileSetupActivity.class));
+            finish();
+            return;
+        }
+
         BottomNavigationView navigation = findViewById(R.id.navigation_bar);
-        sessionDao = new SessionDao(CoTalkApp.getInstance().getDatabase());
-        autoConnectStarted = savedInstanceState != null
-                && savedInstanceState.getBoolean(KEY_AUTO_CONNECT_ATTEMPTED, false);
-
-        restoreFragments(savedInstanceState);
-
+        if (selectedTab == View.NO_ID) {
+            selectedTab = navigation.getSelectedItemId();
+        }
+        if (selectedTab != R.id.navigation_contacts && selectedTab != R.id.navigation_profile) {
+            selectedTab = R.id.navigation_home;
+        }
+        restoreFragments();
+        navigation.setSelectedItemId(selectedTab);
+        showTab(selectedTab);
         navigation.setOnItemSelectedListener(item -> {
+            if (getSupportFragmentManager().isStateSaved()) return false;
             showTab(item.getItemId());
             return true;
         });
-
-        int initialItem = R.id.navigation_home;
-        if (savedInstanceState != null && navigation.getSelectedItemId() != View.NO_ID) {
-            initialItem = navigation.getSelectedItemId();
-        }
-        showTab(initialItem);
+        findViewById(R.id.main).setVisibility(View.VISIBLE);
         CoTalkConnectionService.sync(this, prefs);
         maybeRequestNotificationPermission();
         maybeShowVersionAnnouncement();
@@ -191,6 +222,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putInt(KEY_SELECTED_TAB, selectedTab);
         outState.putBoolean(KEY_AUTO_CONNECT_ATTEMPTED, autoConnectStarted);
     }
 
@@ -312,7 +344,7 @@ public class MainActivity extends AppCompatActivity {
         sessionManager.connect(host, port, key, callback);
     }
 
-    private void restoreFragments(Bundle savedInstanceState) {
+    private void restoreFragments() {
         FragmentManager fm = getSupportFragmentManager();
         homeFragment = fm.findFragmentByTag(TAG_HOME);
         contactsFragment = fm.findFragmentByTag(TAG_CONTACTS);
@@ -327,51 +359,28 @@ public class MainActivity extends AppCompatActivity {
         if (profileFragment == null) {
             profileFragment = new ProfileFragment();
         }
-
-        if (savedInstanceState == null) {
-            fm.beginTransaction()
-                    .add(R.id.fragment_container, homeFragment, TAG_HOME)
-                    .add(R.id.fragment_container, contactsFragment, TAG_CONTACTS)
-                    .hide(contactsFragment)
-                    .add(R.id.fragment_container, profileFragment, TAG_PROFILE)
-                    .hide(profileFragment)
-                    .commitNow();
-        }
     }
 
     private void showTab(int itemId) {
-        Fragment target;
-        String tag;
-        int titleRes;
+        FragmentTransaction tx = getSupportFragmentManager().beginTransaction();
+        setTabVisible(tx, homeFragment, TAG_HOME, itemId == R.id.navigation_home);
+        setTabVisible(tx, contactsFragment, TAG_CONTACTS, itemId == R.id.navigation_contacts);
+        setTabVisible(tx, profileFragment, TAG_PROFILE, itemId == R.id.navigation_profile);
+        tx.commitNow();
+        selectedTab = itemId;
+        titleView.setText(itemId == R.id.navigation_contacts ? R.string.title_contacts
+                : itemId == R.id.navigation_profile ? R.string.title_profile : R.string.title_home);
+    }
 
-        if (itemId == R.id.navigation_contacts) {
-            target = contactsFragment;
-            tag = TAG_CONTACTS;
-            titleRes = R.string.title_contacts;
-        } else if (itemId == R.id.navigation_profile) {
-            target = profileFragment;
-            tag = TAG_PROFILE;
-            titleRes = R.string.title_profile;
-        } else {
-            target = homeFragment;
-            tag = TAG_HOME;
-            titleRes = R.string.title_home;
+    private static void setTabVisible(FragmentTransaction tx, Fragment page,
+                                      String tag, boolean visible) {
+        if (!page.isAdded()) {
+            tx.add(R.id.fragment_container, page, tag);
         }
-
-        FragmentManager fm = getSupportFragmentManager();
-        FragmentTransaction tx = fm.beginTransaction();
-        for (Fragment fragment : new Fragment[]{homeFragment, contactsFragment, profileFragment}) {
-            if (fragment != null && fragment != target && fragment.isAdded() && !fragment.isHidden()) {
-                tx.hide(fragment);
-            }
+        if (visible && page.isHidden()) {
+            tx.show(page);
+        } else if (!visible && !page.isHidden()) {
+            tx.hide(page);
         }
-        if (!target.isAdded()) {
-            tx.add(R.id.fragment_container, target, tag);
-        } else if (target.isHidden()) {
-            tx.show(target);
-        }
-        tx.commit();
-
-        titleView.setText(titleRes);
     }
 }
