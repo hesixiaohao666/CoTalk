@@ -310,15 +310,74 @@ public class SessionManager {
         return ephemeralIdentities.remove(host + ":" + port);
     }
 
+    /** Bind a gallery selection to the exact connection that opened the picker. */
+    public final class ImageTarget {
+        private final long sessionId;
+        private final ServerConnection source;
+        private final String userId;
+        private volatile boolean cancelled;
+        private volatile boolean localOnly;
+
+        private ImageTarget(long sessionId) {
+            this.sessionId = sessionId;
+            source = isActive(sessionId) ? connection : null;
+            userId = source == null ? "" : selfUserId;
+            localOnly = source == null || !source.isConnected();
+        }
+
+        public boolean canStore() {
+            return !cancelled && openChatSessionId == sessionId
+                    && (source == null || activeSessionId <= 0
+                    || (isActive(sessionId) && userId.equals(selfUserId)));
+        }
+
+        public String senderId() {
+            return userId;
+        }
+
+        public void stopSending() {
+            localOnly = true;
+        }
+
+        public boolean canSend() {
+            return !localOnly && canStore() && source != null && source == connection
+                    && source.isConnected() && isActive(sessionId)
+                    && !userId.isEmpty() && userId.equals(selfUserId)
+                    && imageEnabled && !selfMuted && (!muteAll || selfAdmin);
+        }
+
+        public void cancel() {
+            cancelled = true;
+        }
+
+        public void send(JSONObject frame, SendCallback callback) {
+            sendFrame(frame, callback, this);
+        }
+    }
+
+    public ImageTarget imageTarget(long sessionId) {
+        return new ImageTarget(sessionId);
+    }
+
     public void sendFrame(JSONObject frame, SendCallback callback) {
-        ServerConnection current = connection;
-        if (current == null || !current.isConnected()) {
+        sendFrame(frame, callback, null);
+    }
+
+    private void sendFrame(JSONObject frame, SendCallback callback, ImageTarget target) {
+        ServerConnection current = target == null ? connection : target.source;
+        if (current == null || !current.isConnected() || (target != null && !target.canSend())) {
             if (callback != null) {
                 callback.onError("未连接服务器");
             }
             return;
         }
         database.execute(() -> {
+            if (target != null && !target.canSend()) {
+                if (callback != null) {
+                    database.runOnMain(() -> callback.onError("图片发送已停止"));
+                }
+                return;
+            }
             try {
                 current.send(frame);
                 if (callback != null) {

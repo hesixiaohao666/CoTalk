@@ -37,6 +37,7 @@ import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -79,6 +80,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -161,6 +163,9 @@ public class ChatActivity extends AppCompatActivity
     private boolean muted;
     private String mutedDraft = "";
     private Message replyTarget;
+    private ImageBatch<Uri> imageBatch;
+    private SessionManager.ImageTarget imageTarget;
+    private Message batchReply;
     private View replyComposerBar;
     private TextView tvComposerReply;
     private Message pendingImageSaveMessage;
@@ -202,14 +207,15 @@ public class ChatActivity extends AppCompatActivity
                         }
                     });
 
+    private final ActivityResultLauncher<PickVisualMediaRequest> photoPicker =
+            registerForActivityResult(
+                    new ActivityResultContracts.PickMultipleVisualMedia(ImageBatch.LIMIT),
+                    this::onGalleryResult);
+
     private final ActivityResultLauncher<String> galleryLauncher =
             registerForActivityResult(
-                    new ActivityResultContracts.GetContent(),
-                    uri -> {
-                        if (uri != null) {
-                            processPickedImage(uri, false);
-                        }
-                    });
+                    new ActivityResultContracts.GetMultipleContents(),
+                    this::onGalleryResult);
 
     private final ActivityResultLauncher<String> emojiPickerLauncher =
             registerForActivityResult(
@@ -441,8 +447,25 @@ public class ChatActivity extends AppCompatActivity
 
         btnEmoji.setOnClickListener(v -> toggleEmojiPanel());
         btnMore.setOnClickListener(v -> toggleMorePanel());
-        findViewById(R.id.btn_gallery).setOnClickListener(v ->
-                galleryLauncher.launch("image/*"));
+        findViewById(R.id.btn_gallery).setOnClickListener(v -> {
+            if (imageTarget != null) {
+                Toast.makeText(this, R.string.chat_image_batch_busy, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            imageTarget = sessionManager.imageTarget(sessionId);
+            try {
+                if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+                    photoPicker.launch(new PickVisualMediaRequest.Builder()
+                            .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                            .build());
+                } else {
+                    galleryLauncher.launch("image/*");
+                }
+            } catch (android.content.ActivityNotFoundException missing) {
+                imageTarget = null;
+                Toast.makeText(this, R.string.chat_image_pick_failed, Toast.LENGTH_SHORT).show();
+            }
+        });
         findViewById(R.id.btn_camera).setOnClickListener(v ->
                 requestCameraPermission());
     }
@@ -789,9 +812,166 @@ public class ChatActivity extends AppCompatActivity
         prefs.clearDraft(sessionId);
     }
 
-    /**
-     * 批量添加表情：单次最多 9 张；单个失败不影响同批其他文件。
-     */
+    private void onGalleryResult(List<Uri> uris) {
+        // onStart 尚未完成时，等待当前聊天重新注册后再核对会话。
+        handler.post(() -> processGallerySelection(uris));
+    }
+
+    private void processGallerySelection(List<Uri> uris) {
+        if (imageTarget == null || imageBatch != null || isDestroyed() || isFinishing()) return;
+        if (uris == null || uris.isEmpty() || muted || kicked) {
+            if (muted) Toast.makeText(this, R.string.muted_send, Toast.LENGTH_SHORT).show();
+            imageTarget.cancel();
+            imageTarget = null;
+            return;
+        }
+        imageBatch = new ImageBatch<>(uris);
+        batchReply = replyTarget;
+        Toast.makeText(this, imageBatch.truncated() ? R.string.chat_image_batch_limit
+                : R.string.chat_image_compressing, Toast.LENGTH_SHORT).show();
+        prepareNextImage();
+    }
+
+    private void endImageBatch() {
+        if (imageBatch == null) return;
+        ImageBatch<Uri> batch = imageBatch;
+        imageBatch = null;
+        batchReply = null;
+        imageTarget.cancel();
+        imageTarget = null;
+        if (!isFinishing() && !isDestroyed() && (batch.size() > 1 || batch.failed() > 0
+                || batch.remaining() > 0)) {
+            Toast.makeText(this, getString(R.string.chat_image_batch_result,
+                    batch.sent(), batch.failed(), batch.remaining()), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void prepareNextImage() {
+        SessionManager.ImageTarget target = imageTarget;
+        if (imageBatch.remaining() == 0 || isFinishing() || isDestroyed()
+                || kicked || muted || !target.canStore()) {
+            endImageBatch();
+            return;
+        }
+        Uri uri = imageBatch.current();
+        if (uri == null) return;
+        Message message = newMediaMessage("image", "");
+        message.senderId = target.senderId();
+        if (batchReply != null && batchReply == replyTarget) applyReply(message);
+        Context context = getApplicationContext();
+        WeakReference<ChatActivity> owner = new WeakReference<>(this);
+        AppDatabase db = database;
+        MessageDao dao = messageDao;
+        db.execute(() -> {
+            JSONObject frame;
+            try {
+                frame = prepareImage(context, uri, message, target, dao);
+            } catch (IOException | JSONException | RuntimeException failure) {
+                frame = null;
+            }
+            JSONObject ready = frame;
+            db.runOnMain(() -> {
+                ChatActivity activity = owner.get();
+                if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                        || activity.imageTarget != target) {
+                    if (message.id > 0 && message.status == Message.STATUS_SENDING) {
+                        db.execute(() -> dao.updateStatus(message.sessionId, message.clientMsgId,
+                                Message.STATUS_FAILED, null, 0));
+                    }
+                    return;
+                }
+                if (message.id <= 0) {
+                    if (target.canStore()) activity.imageBatch.skip();
+                    activity.prepareNextImage();
+                    return;
+                }
+                activity.submitImage(message, ready, target);
+            });
+        });
+    }
+
+    private void submitImage(Message message, JSONObject frame, SessionManager.ImageTarget target) {
+        String id = message.clientMsgId;
+        imageBatch.submitted(id);
+        if (batchReply != null && batchReply == replyTarget) clearReply();
+        batchReply = null;
+        adapter.addMessage(message);
+        toggleEmpty();
+        scrollToBottom();
+        if (message.status == Message.STATUS_FAILED) {
+            imageBatch.finish(id, false);
+            prepareNextImage();
+            return;
+        }
+        if (frame == null || muted || kicked || !target.canSend()) {
+            markFailed(id, false, false);
+            return;
+        }
+        pendingPreviews.put(id, previewFor("image"));
+        scheduleTimeout(message);
+        sendPreparedImage(new WeakReference<>(this), target, frame, id);
+    }
+
+    private static void sendPreparedImage(WeakReference<ChatActivity> owner,
+                                          SessionManager.ImageTarget target,
+                                          JSONObject frame, String id) {
+        target.send(frame, new SessionManager.SendCallback() {
+            @Override public void onSuccess() {
+                // Only MESSAGE_ACK confirms delivery.
+            }
+
+            @Override public void onError(String error) {
+                ChatActivity activity = owner.get();
+                if (activity != null && activity.imageTarget == target
+                        && activity.pendingTimeouts.containsKey(id)) {
+                    target.stopSending();
+                    activity.markFailed(id, false);
+                }
+            }
+        });
+    }
+
+    /** 在后台串行处理，只有成功入库的文件留给消息展示和重试。 */
+    private static JSONObject prepareImage(Context context, Uri uri, Message message,
+                                           SessionManager.ImageTarget target, MessageDao dao)
+            throws IOException, JSONException {
+        if (!target.canStore()) return null;
+        String type = context.getContentResolver().getType(uri);
+        if (type != null && !type.toLowerCase(Locale.ROOT).startsWith("image/")) {
+            throw new IOException("图片类型无效");
+        }
+        File output = ImageUtil.compressForChat(context, uri);
+        boolean stored = false;
+        try {
+            message.fileSize = output.length();
+            if (!output.isFile() || message.fileSize <= 0
+                    || message.fileSize > ImageUtil.MAX_CHAT_BYTES || !target.canStore()) {
+                return null;
+            }
+            message.fileMime = GifUtil.isGifFile(output) ? "image/gif" : "image/jpeg";
+            message.fileName = output.getName();
+            message.localPath = output.getAbsolutePath();
+            JSONObject frame = null;
+            if (target.canSend()) {
+                String data = ImageUtil.fileToDataUri(message.localPath, message.fileMime);
+                if (!data.isEmpty()) frame = mediaFrame(message, data);
+            }
+            if (!target.canStore()) return null;
+            message.timestamp = System.currentTimeMillis();
+            message.isSelf = true;
+            message.status = frame == null ? Message.STATUS_FAILED : Message.STATUS_SENDING;
+            message.id = dao.insert(message);
+            stored = message.id != -1;
+            return stored ? frame : null;
+        } finally {
+            if (!stored) {
+                //noinspection ResultOfMethodCallIgnored
+                output.delete();
+            }
+        }
+    }
+
+    /** 批量添加表情，单个失败不影响同批其他文件。 */
     private void processPickedEmojis(List<Uri> uris) {
         if (uris == null || uris.isEmpty()) {
             return;
@@ -973,6 +1153,9 @@ public class ChatActivity extends AppCompatActivity
 
     @Override
     protected void onStop() {
+        if (imageBatch != null && (isFinishing() || isChangingConfigurations())) {
+            endImageBatch();
+        }
         if (sessionManager != null) {
             sessionManager.removeAnnouncementListener(this);
         }
@@ -996,6 +1179,12 @@ public class ChatActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (imageTarget != null) {
+            imageTarget.cancel();
+            imageTarget = null;
+            imageBatch = null;
+            batchReply = null;
+        }
         gifPlayback.release();
         sessionManager.clearChatListener(this);
         sessionManager.removeAnnouncementListener(this);
@@ -2052,17 +2241,8 @@ public class ChatActivity extends AppCompatActivity
         boolean online = sessionManager.isActive(sessionId);
         boolean featureEnabled = isFeatureEnabled(type);
 
-        String clientMsgId = "cm-" + UUID.randomUUID().toString()
-                .replace("-", "")
-                .substring(0, 16);
-        Message message = new Message();
-        message.sessionId = sessionId;
-        message.clientMsgId = clientMsgId;
-        message.senderId = sessionManager.getSelfUserId();
-        message.senderName = selfNickname;
-        message.senderAvatarVersion = sessionManager.getSelfAvatarVersion();
-        message.content = content == null ? "" : content;
-        message.msgType = type;
+        Message message = newMediaMessage(type, content);
+        String clientMsgId = message.clientMsgId;
         message.fileName = fileName == null ? file.getName() : fileName;
         message.fileMime = mime == null || mime.isEmpty()
                 ? "image/jpeg" : mime;
@@ -2109,6 +2289,19 @@ public class ChatActivity extends AppCompatActivity
         });
     }
 
+    private Message newMediaMessage(String type, String content) {
+        Message message = new Message();
+        message.sessionId = sessionId;
+        message.clientMsgId = "cm-" + UUID.randomUUID().toString()
+                .replace("-", "").substring(0, 16);
+        message.senderId = sessionManager.getSelfUserId();
+        message.senderName = selfNickname;
+        message.senderAvatarVersion = sessionManager.getSelfAvatarVersion();
+        message.content = content == null ? "" : content;
+        message.msgType = type;
+        return message;
+    }
+
     private boolean isFeatureEnabled(String type) {
         if ("image".equals(type)) {
             return sessionManager.isImageEnabled();
@@ -2122,7 +2315,23 @@ public class ChatActivity extends AppCompatActivity
         return true;
     }
 
+    private static JSONObject mediaFrame(Message message, String dataUri) throws JSONException {
+        JSONObject data = new JSONObject();
+        data.put("content", message.content == null ? "" : message.content);
+        data.put("clientMsgId", message.clientMsgId);
+        data.put("type", message.msgType);
+        data.put("mime", message.fileMime);
+        data.put("fileName", message.fileName);
+        data.put("data", dataUri);
+        putReply(data, message);
+        JSONObject frame = Protocol.frame(Protocol.CHAT, data);
+        frame.put("reqId", "chat-" + message.clientMsgId);
+        return frame;
+    }
+
     private void sendMediaFrame(Message message) {
+        SessionManager.ImageTarget target = "image".equals(message.msgType)
+                ? sessionManager.imageTarget(message.sessionId) : null;
         database.execute(() -> {
             String dataUri;
             try {
@@ -2136,18 +2345,8 @@ public class ChatActivity extends AppCompatActivity
                 return;
             }
             try {
-                JSONObject data = new JSONObject();
-                data.put("content", message.content == null
-                        ? "" : message.content);
-                data.put("clientMsgId", message.clientMsgId);
-                data.put("type", message.msgType);
-                data.put("mime", message.fileMime);
-                data.put("fileName", message.fileName);
-                data.put("data", dataUri);
-                putReply(data, message);
-                JSONObject frame = Protocol.frame(Protocol.CHAT, data);
-                frame.put("reqId", "chat-" + message.clientMsgId);
-                sessionManager.sendFrame(frame, new SessionManager.SendCallback() {
+                JSONObject frame = mediaFrame(message, dataUri);
+                SessionManager.SendCallback callback = new SessionManager.SendCallback() {
                     @Override
                     public void onSuccess() {
                         // 等 message_ack。
@@ -2157,7 +2356,16 @@ public class ChatActivity extends AppCompatActivity
                     public void onError(String error) {
                         markFailed(message.clientMsgId, false);
                     }
-                });
+                };
+                if (target == null) {
+                    sessionManager.sendFrame(frame, callback);
+                } else {
+                    database.runOnMain(() -> {
+                        if (pendingTimeouts.containsKey(message.clientMsgId)) {
+                            target.send(frame, callback);
+                        }
+                    });
+                }
             } catch (JSONException e) {
                 database.runOnMain(() ->
                         markFailed(message.clientMsgId, false));
@@ -2225,6 +2433,11 @@ public class ChatActivity extends AppCompatActivity
         adapter.updateStatus(clientMsgId, Message.STATUS_FAILED);
         database.execute(() -> messageDao.updateStatus(
                 sessionId, clientMsgId, Message.STATUS_FAILED, null, 0));
+        if (imageBatch != null && imageBatch.finish(clientMsgId, false)) {
+            if (timeout || !imageTarget.canSend()) imageTarget.stopSending();
+            prepareNextImage();
+            return;
+        }
         if (!showToast) {
             return;
         }
@@ -2285,6 +2498,10 @@ public class ChatActivity extends AppCompatActivity
 
     private void handleAck(JSONObject data) {
         String clientMsgId = data.optString("clientMsgId", "");
+        String msgId = data.optString("msgId", "");
+        if (imageBatch != null && clientMsgId.equals(imageBatch.waitingId()) && msgId.isEmpty()) {
+            return;
+        }
         if (clientMsgId.isEmpty()) {
             return;
         }
@@ -2293,7 +2510,6 @@ public class ChatActivity extends AppCompatActivity
             handler.removeCallbacks(pending);
         }
         String preview = pendingPreviews.remove(clientMsgId);
-        String msgId = data.optString("msgId", "");
         long seq = data.optLong("seq", 0);
         long ts = data.optLong("ts", System.currentTimeMillis());
         String fileId = data.optString("fileId", "");
@@ -2331,6 +2547,9 @@ public class ChatActivity extends AppCompatActivity
                 }
             });
         });
+        if (imageBatch != null && !msgId.isEmpty() && imageBatch.finish(clientMsgId, true)) {
+            prepareNextImage();
+        }
     }
 
     private void handleIncoming(JSONObject data) {
@@ -2650,6 +2869,7 @@ public class ChatActivity extends AppCompatActivity
 
     @Override
     public void onChatDisconnected(String reason) {
+        if (imageTarget != null) imageTarget.stopSending();
         recording.cancel(false);
         stopVoicePlayback();
         pendingEmojiSave = null;
@@ -2669,6 +2889,10 @@ public class ChatActivity extends AppCompatActivity
         loadingHistory = false;
         tvHistoryHint.setVisibility(View.GONE);
         adapter.markAllSendingFailed();
+        if (imageBatch != null && imageBatch.waitingId() != null) {
+            imageBatch.finish(imageBatch.waitingId(), false);
+            prepareNextImage();
+        }
         database.execute(() -> {
             int failed = messageDao.markAllSendingFailed(sessionId);
             database.runOnMain(() -> {

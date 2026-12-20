@@ -182,7 +182,7 @@
     <string name="version_announcement_title">CoTalk %1$s 版本更新</string>
     <string name="about_changelog_version_format">版本：%1$s</string>
     <string name="about_changelog_date_format">更新时间：%1$s</string>
-    <string name="about_changelog_body">更新内容：\n- 兼容 v0.4.0(beta) 至 v0.4.5(beta) 的服务端，升级后可继续连接原有服务器。</string>
+    <string name="about_changelog_body">更新内容：\n- 聊天时一次最多可选择 9 张图片，按顺序逐张发送。\n- 兼容 v0.4.0(beta) 至 v0.4.5(beta) 的服务端，升级后可继续连接原有服务器。</string>
     <string name="about_changelog_date">2026-12-20</string>
     <string name="about_author_title">开发信息</string>
     <string name="about_author_name">作者：何似小浩</string>
@@ -269,6 +269,9 @@
     <string name="chat_image_failed">图片加载失败，点击重试</string>
     <string name="chat_image_unavailable">图片不可用</string>
     <string name="chat_image_compressing">正在处理图片…</string>
+    <string name="chat_image_batch_limit">最多发送 9 张图片，已选取前 9 张</string>
+    <string name="chat_image_batch_busy">请等待这批图片发送完成</string>
+    <string name="chat_image_batch_result">已发送 %1$d 张，失败 %2$d 张，未发送 %3$d 张</string>
     <string name="chat_image_too_large">图片压缩后仍超过 1MB</string>
     <string name="chat_emoji_added">已添加到表情包</string>
     <string name="chat_emoji_batch_added">已添加 %1$d 张表情</string>

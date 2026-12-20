@@ -92,7 +92,7 @@ public final class ImageUtil {
             File gif = createImageFile(dir, ".gif");
             try {
                 return GifUtil.compressToFile(context, uri, gif);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 //noinspection ResultOfMethodCallIgnored
                 gif.delete();
                 throw e;
@@ -101,7 +101,7 @@ public final class ImageUtil {
         File output = createImageFile(dir, ".jpg");
         try {
             return compressToFile(context, uri, output, CHAT_MAX_DIMENSION);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             //noinspection ResultOfMethodCallIgnored
             output.delete();
             throw e;
