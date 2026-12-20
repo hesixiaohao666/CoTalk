@@ -182,7 +182,7 @@
     <string name="version_announcement_title">CoTalk %1$s 版本更新</string>
     <string name="about_changelog_version_format">版本：%1$s</string>
     <string name="about_changelog_date_format">更新时间：%1$s</string>
-    <string name="about_changelog_body">更新内容：\n- 聊天时一次最多可选择 9 张图片，按顺序逐张发送。\n- 修复跟随系统切换深色模式后，首页、联系人和我的页面可能空白的问题。\n- 兼容 v0.4.0(beta) 至 v0.4.5(beta) 的服务端，升级后可继续连接原有服务器。</string>
+    <string name="about_changelog_body">更新内容：\n- 通过相册发送图片时，单次最多支持选择 9 张图片。\n- 新增实验性功能【导入数据】与【导出数据】的入口占位\n- 修复了一些已知问题，优化了客户端流畅与稳定性\n- 此次更新兼容 v0.4.0(beta)-v0.4.5(beta) 版本的服务端</string>
     <string name="about_changelog_date">2026-12-20</string>
     <string name="about_author_title">开发信息</string>
     <string name="about_author_name">作者：何似小浩</string>
